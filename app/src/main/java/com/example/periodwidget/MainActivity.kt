@@ -40,9 +40,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -125,11 +127,15 @@ private fun PeriodScreen(
     val stats by viewModel.stats.observeAsState(CycleStats())
     val todayStatus by viewModel.todayStatus.observeAsState("正在读取…")
     val notice by viewModel.notice.observeAsState()
+    val symptoms by viewModel.symptoms.observeAsState(emptyMap())
+    val symptomInsight by viewModel.symptomInsight.observeAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var showAdd by remember { mutableStateOf(false) }
     var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
+    // Which period's symptoms are being edited; the start date identifies it.
+    var symptomTarget by remember { mutableStateOf<String?>(null) }
     val sheetState = rememberModalBottomSheetState()
     val today = remember { LocalDate.now() }
 
@@ -185,13 +191,19 @@ private fun PeriodScreen(
             onPickDate = { selectedDate = it }
         )
         Spacer(Modifier.height(16.dp))
+        if (symptomInsight != null) {
+            SymptomCard(symptomInsight!!)
+            Spacer(Modifier.height(16.dp))
+        }
         HistoryCard(
             periods = periods,
+            symptoms = symptoms,
             onRemove = { viewModel.removePeriod(it) },
             onFinishToday = {
                 viewModel.markDeparted(today)
                 WidgetUpdateWorker.enqueueNow(context.applicationContext)
-            }
+            },
+            onEditSymptom = { startDate -> symptomTarget = startDate }
         )
         Spacer(Modifier.height(24.dp))
 
@@ -234,6 +246,7 @@ private fun PeriodScreen(
                 date = picked,
                 periods = periods,
                 covering = covering,
+                symptom = managed?.let { symptoms[it.startDate] },
                 onArrived = {
                     viewModel.markArrived(picked)
                     WidgetUpdateWorker.enqueueNow(context.applicationContext)
@@ -253,9 +266,31 @@ private fun PeriodScreen(
                     WidgetUpdateWorker.enqueueNow(context.applicationContext)
                     scope.launch { sheetState.hide() }.invokeOnCompletion { selectedDate = null }
                 },
+                onEditSymptom = {
+                    // Hand the start date to the dialog, then close the sheet so the
+                    // dialog is not opened behind it.
+                    val target = managed?.startDate
+                    scope.launch { sheetState.hide() }.invokeOnCompletion {
+                        selectedDate = null
+                        if (target != null) symptomTarget = target
+                    }
+                },
                 onDismiss = { selectedDate = null }
             )
         }
+    }
+
+    val symptomStart = symptomTarget
+    if (symptomStart != null) {
+        SymptomDialog(
+            startDate = symptomStart,
+            existing = symptoms[symptomStart],
+            onDismiss = { symptomTarget = null },
+            onConfirm = {
+                viewModel.saveSymptom(it)
+                symptomTarget = null
+            }
+        )
     }
 }
 
@@ -621,10 +656,12 @@ private fun DayActionSheet(
     date: LocalDate,
     periods: List<PeriodEntity>,
     covering: PeriodEntity?,
+    symptom: PeriodSymptom?,
     onArrived: () -> Unit,
     onDeparted: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
+    onEditSymptom: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val alreadyStarted = periods.any { it.startDate == date.toString() }
@@ -719,6 +756,22 @@ private fun DayActionSheet(
         val manage = covering ?: preceding
         if (manage != null) {
             Spacer(Modifier.height(16.dp))
+            // Symptoms are recorded per period, not per day, so this entry is offered
+            // whenever the day belongs to some period.
+            OutlinedButton(
+                onClick = onEditSymptom,
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text(
+                    if (symptom != null && !symptom.isEmpty) {
+                        "症状：${symptom.describe()}"
+                    } else {
+                        "记录这次经期的症状"
+                    },
+                    fontSize = 13.sp
+                )
+            }
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!manage.isOngoing) {
                     OutlinedButton(onClick = onReopen, modifier = Modifier.weight(1f)) {
@@ -748,8 +801,10 @@ private fun DayActionSheet(
 @Composable
 private fun HistoryCard(
     periods: List<PeriodEntity>,
+    symptoms: Map<String, PeriodSymptom>,
     onRemove: (String) -> Unit,
-    onFinishToday: () -> Unit
+    onFinishToday: () -> Unit,
+    onEditSymptom: (String) -> Unit
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
@@ -769,38 +824,189 @@ private fun HistoryCard(
                         ?: parseIso(p.startDate)?.plusDays((p.length - 1).toLong())
                             ?.format(DateTimeFormatter.ISO_LOCAL_DATE)
                     val lenLabel = p.resolvedLength()?.let { "$it 天" } ?: "进行中"
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    val symptom = symptoms[p.startDate]
+                    // Tapping the row opens the symptom editor: that is the only thing
+                    // on this card a user would want to change after the fact.
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onEditSymptom(p.startDate) }
+                            .padding(vertical = 6.dp)
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (p.isOngoing) "${p.startDate} → 未结束"
-                                else "${p.startDate} → ${end ?: "?"}",
-                                fontSize = 14.sp,
-                                fontWeight = if (p.isOngoing) FontWeight.Bold else FontWeight.Normal,
-                                color = if (p.isOngoing) Color(0xFFE2725B)
-                                else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                "持续 $lenLabel",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (p.isOngoing) {
-                            TextButton(onClick = onFinishToday) {
-                                Text("今天走了", fontSize = 12.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (p.isOngoing) "${p.startDate} → 未结束"
+                                    else "${p.startDate} → ${end ?: "?"}",
+                                    fontSize = 14.sp,
+                                    fontWeight = if (p.isOngoing) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (p.isOngoing) Color(0xFFE2725B)
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "持续 $lenLabel",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (p.isOngoing) {
+                                TextButton(onClick = onFinishToday) {
+                                    Text("今天走了", fontSize = 12.sp)
+                                }
+                            }
+                            IconButton(onClick = { onRemove(p.startDate) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "删除", tint = Color(0xFFE91E63))
                             }
                         }
-                        IconButton(onClick = { onRemove(p.startDate) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "删除", tint = Color(0xFFE91E63))
-                        }
+                        // Symptoms hang under the period they belong to, or an explicit
+                        // invitation when none were recorded — otherwise a feature nobody
+                        // filled in looks like a feature that does not exist.
+                        Text(
+                            if (symptom != null && !symptom.isEmpty) symptom.describe()
+                            else "＋ 记录症状",
+                            fontSize = 12.sp,
+                            color = if (symptom != null && !symptom.isEmpty) Color(0xFFB3555A)
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
         }
     }
+}
+
+/** What the symptom log adds up to, as a plain sentence. */
+@Composable
+private fun SymptomCard(insight: SymptomInsight) {
+    val sentence = SymptomAnalyzer.describe(insight)
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFB3555A).copy(alpha = 0.07f))
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(
+                "症状规律",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFB3555A)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                sentence ?: "已经记录了 ${insight.sampled} 次，再多记几次就能看出规律。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (insight.severeCount >= 2) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "反复严重痛经建议就医评估，这里的记录可以带过去给医生看。",
+                    fontSize = 12.sp,
+                    color = Color(0xFFB3555A)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Symptom editor for one period.
+ *
+ * Chips for the catalogue, a four-step pain scale, and a free-text note for what the
+ * catalogue does not cover. Everything is optional — saving an empty form clears the
+ * record rather than storing a blank one.
+ */
+@Composable
+private fun SymptomDialog(
+    startDate: String,
+    existing: PeriodSymptom?,
+    onDismiss: () -> Unit,
+    onConfirm: (PeriodSymptom) -> Unit
+) {
+    var pain by remember { mutableStateOf(existing?.pain ?: PainLevel.NONE) }
+    var selected by remember { mutableStateOf(existing?.symptoms ?: emptySet()) }
+    var note by remember { mutableStateOf(existing?.note ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$startDate 的症状") },
+        text = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text("痛感", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PainLevel.values().forEach { level ->
+                        val on = pain == level
+                        FilledTonalButton(
+                            onClick = { pain = level },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                level.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text("其他症状", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                Symptom.values().toList().chunked(3).forEach { rowTags ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowTags.forEach { tag ->
+                            val on = tag in selected
+                            OutlinedButton(
+                                onClick = {
+                                    selected = if (on) selected - tag else selected + tag
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    tag.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (on) Color(0xFFB3555A)
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        // Keep the grid square when the last row is short.
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("备注（可不填）", fontSize = 12.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                    maxLines = 3
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onConfirm(
+                    PeriodSymptom(
+                        startDate = startDate,
+                        pain = pain,
+                        symptoms = selected,
+                        note = note
+                    )
+                )
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 /**
