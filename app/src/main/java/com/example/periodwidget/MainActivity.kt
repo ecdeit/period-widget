@@ -6,10 +6,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,43 +19,57 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Event
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
@@ -61,14 +77,14 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: PeriodViewModel by viewModels {
         val app = application as PeriodWidgetApplication
-        PeriodViewModel.Factory(PeriodRepository(app.database.periodDao()))
+        PeriodViewModel.Factory(PeriodRepository(app.store))
     }
 
     private val openAddOnStart = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        openAddOnStart.value = intent.getBooleanExtra(PeriodWidgetProvider.EXTRA_OPEN_ADD, false)
+        openAddOnStart.value = intent.getBooleanExtra(WIDGET_EXTRA_OPEN_ADD, false)
 
         setContent {
             MaterialTheme {
@@ -85,7 +101,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(PeriodWidgetProvider.EXTRA_OPEN_ADD, false)) {
+        if (intent.getBooleanExtra(WIDGET_EXTRA_OPEN_ADD, false)) {
             openAddOnStart.value = true
         }
         // The widget may have gone stale while the app was closed.
@@ -98,6 +114,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PeriodScreen(
     viewModel: PeriodViewModel,
@@ -107,9 +124,13 @@ private fun PeriodScreen(
     val periods by viewModel.periods.observeAsState(emptyList())
     val stats by viewModel.stats.observeAsState(CycleStats())
     val todayStatus by viewModel.todayStatus.observeAsState("正在读取…")
+    val notice by viewModel.notice.observeAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var showAdd by remember { mutableStateOf(false) }
+    var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
+    val sheetState = rememberModalBottomSheetState()
     val today = remember { LocalDate.now() }
 
     // The widget's quick-add button sets the extra on the launch intent, so the
@@ -129,14 +150,49 @@ private fun PeriodScreen(
             .padding(16.dp)
     ) {
         TodayCard(todayStatus)
+
+        if (notice != null) {
+            Spacer(Modifier.height(10.dp))
+            NoticeBar(notice!!) { viewModel.consumeNotice() }
+        }
+
         Spacer(Modifier.height(16.dp))
         StatsRow(stats)
         Spacer(Modifier.height(16.dp))
         PredictionsCard(stats)
+
+        if (stats.staleOpenDays > 0) {
+            Spacer(Modifier.height(10.dp))
+            StaleOpenHint(stats)
+        }
+
+        if (stats.overdueDays > 0) {
+            Spacer(Modifier.height(10.dp))
+            OverdueHint(stats.overdueDays)
+        }
+
         Spacer(Modifier.height(16.dp))
-        CalendarCard(today, viewModel)
+        Text(
+            "点日历上的日期，可以在下方选择「这天来了」或「这天走了」",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        CalendarCard(
+            today = today,
+            periods = periods,
+            stats = stats,
+            onPickDate = { selectedDate = it }
+        )
         Spacer(Modifier.height(16.dp))
-        HistoryCard(periods, onRemove = { viewModel.removePeriod(it) })
+        HistoryCard(
+            periods = periods,
+            onRemove = { viewModel.removePeriod(it) },
+            onFinishToday = {
+                viewModel.markDeparted(today)
+                WidgetUpdateWorker.enqueueNow(context.applicationContext)
+            }
+        )
         Spacer(Modifier.height(24.dp))
 
         Button(
@@ -145,13 +201,14 @@ private fun PeriodScreen(
         ) {
             Icon(Icons.Default.Add, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("记录经期", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("按日期录入（滚轮）", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(32.dp))
     }
 
     if (showAdd) {
         AddPeriodDialog(
+            defaultLength = stats.periodLength,
             onDismiss = { showAdd = false },
             onConfirm = { date, length ->
                 viewModel.addPeriod(date, length)
@@ -160,16 +217,124 @@ private fun PeriodScreen(
             }
         )
     }
+
+    val picked = selectedDate
+    if (picked != null) {
+        val covering = periods.firstOrNull { it.covers(picked) }
+        // The record this sheet manages: the one covering the day, else the closest
+        // one that had already started, so post-end days can still edit their record.
+        val managed = covering
+            ?: periods.filter { p -> p.start?.let { !it.isAfter(picked) } == true }
+                .maxByOrNull { it.startDate }
+        ModalBottomSheet(
+            onDismissRequest = { selectedDate = null },
+            sheetState = sheetState
+        ) {
+            DayActionSheet(
+                date = picked,
+                periods = periods,
+                covering = covering,
+                onArrived = {
+                    viewModel.markArrived(picked)
+                    WidgetUpdateWorker.enqueueNow(context.applicationContext)
+                    scope.launch { sheetState.hide() }.invokeOnCompletion { selectedDate = null }
+                },
+                onDeparted = {
+                    viewModel.markDeparted(picked)
+                    WidgetUpdateWorker.enqueueNow(context.applicationContext)
+                    scope.launch { sheetState.hide() }.invokeOnCompletion { selectedDate = null }
+                },
+                onReopen = {
+                    managed?.startDate?.let { viewModel.reopen(it) }
+                    scope.launch { sheetState.hide() }.invokeOnCompletion { selectedDate = null }
+                },
+                onDelete = {
+                    managed?.startDate?.let { viewModel.removePeriod(it) }
+                    WidgetUpdateWorker.enqueueNow(context.applicationContext)
+                    scope.launch { sheetState.hide() }.invokeOnCompletion { selectedDate = null }
+                },
+                onDismiss = { selectedDate = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun NoticeBar(text: String, onDismiss: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFB3555A).copy(alpha = 0.10f))
+    ) {
+        Row(
+            Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text,
+                Modifier.weight(1f),
+                fontSize = 13.sp,
+                color = Color(0xFFB3555A)
+            )
+            TextButton(onClick = onDismiss) { Text("知道了", fontSize = 12.sp) }
+        }
+    }
+}
+
+@Composable
+private fun StaleOpenHint(stats: CycleStats) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFE2725B).copy(alpha = 0.10f))
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(
+                "上次经期没有标结束",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFE2725B)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "从 ${stats.lastPeriodStart} 起已经 ${stats.staleOpenDays} 天。经期不会这么久，" +
+                    "多半是忘了点「这天走了」，在那天点一下，预测就会按真实长度重算。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverdueHint(days: Int) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFB3555A).copy(alpha = 0.08f))
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(
+                "预计日期已过 $days 天",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFB3555A)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "如果经期已经开始，在日历上点开始那天选「这天来了」，预测会立刻按新数据重算。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
 
 @Composable
 private fun TodayCard(status: String) {
     val color = when {
-        status.contains("经期中") -> Color(0xFFC2185B)
-        status.contains("排卵") -> Color(0xFFE65100)
-        status.contains("易孕") -> Color(0xFFAD1457)
-        status.contains("预计今天") -> Color(0xFF1565C0)
-        else -> Color(0xFF2E7D32)
+        status.contains("经期中") -> Color(0xFFE2725B)
+        status.contains("排卵") -> Color(0xFF6B4E9E)
+        status.contains("易孕") -> Color(0xFF2E8BB0)
+        status.contains("预计经期") -> Color(0xFFB3555A)
+        else -> Color(0xFFB08D3F)
     }
     Card(
         Modifier.fillMaxWidth(),
@@ -182,7 +347,7 @@ private fun TodayCard(status: String) {
                     .background(color.copy(alpha = 0.15f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Event, contentDescription = null, tint = color)
+                Icon(Icons.Default.DateRange, contentDescription = null, tint = color)
             }
             Spacer(Modifier.width(14.dp))
             Column {
@@ -217,17 +382,40 @@ private fun PredictionsCard(stats: CycleStats) {
     if (stats.nextPredicted == null) return
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text("预测", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("预测", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    predictionBasis(stats),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Spacer(Modifier.height(10.dp))
-            PredictionLine("排卵日", stats.ovulationDay, Color(0xFFE65100)) { daysLabel(stats.ovulationDay) }
+            PredictionLine("排卵日", stats.ovulationDay, Color(0xFF6B4E9E)) { daysLabel(stats.ovulationDay) }
             PredictionLine(
                 "易孕期",
-                stats.fertileWindowEnd?.takeLast(5),
-                Color(0xFFAD1457)
+                stats.fertileWindowStart,
+                Color(0xFF2E8BB0)
             ) { fertileLabel(stats) }
-            PredictionLine("下次经期", stats.nextPredicted, Color(0xFF1565C0)) { "预计周期第 1 天" }
+            PredictionLine("下次经期", stats.nextPredicted, Color(0xFFB3555A)) {
+                val next = parseIso(stats.nextPredicted)
+                when {
+                    next == null -> ""
+                    stats.overdueDays > 0 -> "已推迟 ${stats.overdueDays} 天"
+                    ChronoUnit.DAYS.between(LocalDate.now(), next) == 0L -> "就是今天"
+                    else -> "预计周期第 1 天"
+                }
+            }
         }
     }
+}
+
+/** Explains where the numbers came from, so a default is never mistaken for data. */
+private fun predictionBasis(stats: CycleStats): String = when {
+    stats.usingDefaultCycle -> "按默认 28 天"
+    stats.cycleSamples == 1 -> "按 1 个周期"
+    else -> "按最近 ${stats.cycleSamples} 个周期"
 }
 
 private fun parseIso(text: String?): LocalDate? =
@@ -247,9 +435,12 @@ private fun fertileLabel(stats: CycleStats): String {
     val start = parseIso(stats.fertileWindowStart) ?: return ""
     val end = parseIso(stats.fertileWindowEnd) ?: return ""
     val today = LocalDate.now()
+    // The value column shows the start date, so this must speak about the start,
+    // and it names the end date so the window is unambiguous.
     return when {
-        today.isBefore(start) -> "还有 ${ChronoUnit.DAYS.between(today, start)} 天开始"
-        !today.isAfter(end) -> "易孕期中"
+        today.isBefore(start) ->
+            "还有 ${ChronoUnit.DAYS.between(today, start)} 天开始 · 到 ${end.monthValue}月${end.dayOfMonth}日"
+        !today.isAfter(end) -> "易孕期中 · 到 ${end.monthValue}月${end.dayOfMonth}日"
         else -> "已结束"
     }
 }
@@ -264,7 +455,7 @@ private fun PredictionLine(label: String, value: String?, color: Color, subtitle
             Modifier.size(36.dp).background(color.copy(alpha = 0.12f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Event, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.DateRange, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -276,11 +467,18 @@ private fun PredictionLine(label: String, value: String?, color: Color, subtitle
 }
 
 @Composable
-private fun CalendarCard(today: LocalDate, viewModel: PeriodViewModel) {
+private fun CalendarCard(
+    today: LocalDate,
+    periods: List<PeriodEntity>,
+    stats: CycleStats,
+    onPickDate: (LocalDate) -> Unit
+) {
     var monthOffset by remember { mutableStateOf(0) }
     val shown = remember(today, monthOffset) { today.plusMonths(monthOffset.toLong()) }
-    val matrix = remember(monthOffset, viewModel.periods.value) {
-        viewModel.calendar(shown.year, shown.monthValue)
+    // Recomputed when the data or the displayed month changes. The helper is a
+    // pure function, so this needs no hidden state and reacts to observed data.
+    val matrix = remember(shown.year, shown.monthValue, periods, stats) {
+        CycleCalculator.generateCalendarMatrix(shown.year, shown.monthValue, periods, stats)
     }
 
     Card(Modifier.fillMaxWidth()) {
@@ -291,11 +489,11 @@ private fun CalendarCard(today: LocalDate, viewModel: PeriodViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { monthOffset-- }) {
-                    Icon(Icons.Default.ChevronLeft, contentDescription = "上个月")
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上个月")
                 }
                 Text("${shown.year}年${shown.monthValue}月", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = { monthOffset++ }) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = "下个月")
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下个月")
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -311,57 +509,255 @@ private fun CalendarCard(today: LocalDate, viewModel: PeriodViewModel) {
             }
             Spacer(Modifier.height(6.dp))
             matrix.forEach { week ->
-                Row(Modifier.fillMaxWidth()) { week.forEach { DayCell(it) } }
+                Row(Modifier.fillMaxWidth()) {
+                    week.forEach { day ->
+                        DayCell(
+                            day = day,
+                            onPickDate = onPickDate,
+                            isOngoingStart = day != null && periods.any {
+                                it.isOngoing && it.startDate == day.date
+                            }
+                        )
+                    }
+                }
             }
+            CalendarLegend()
         }
     }
 }
 
 @Composable
-private fun DayCell(day: DayStatus?) {
+private fun RowScope.DayCell(
+    day: DayStatus?,
+    onPickDate: (LocalDate) -> Unit,
+    isOngoingStart: Boolean
+) {
     if (day == null) {
-        Box(Modifier.weight(1f).height(44.dp))
+        Box(Modifier.weight(1f).height(46.dp))
         return
     }
-    val bg: Color
-    val fg: Color
-    when (day.status) {
-        DayStatus.DayStatusType.PERIOD -> { bg = Color(0xFFFCE4EC); fg = Color(0xFFC2185B) }
-        DayStatus.DayStatusType.OVULATION -> { bg = Color(0xFFFFF3E0); fg = Color(0xFFE65100) }
-        DayStatus.DayStatusType.FERTILE -> { bg = Color(0xFFFCECEF); fg = Color(0xFFAD1457) }
-        DayStatus.DayStatusType.NEXT_PERIOD -> { bg = Color(0xFFE3F2FD); fg = Color(0xFF1565C0) }
-        DayStatus.DayStatusType.TODAY -> { bg = Color(0xFFE8F5E9); fg = Color(0xFF2E7D32) }
-        else -> { bg = Color.Transparent; fg = MaterialTheme.colorScheme.onSurface }
-    }
-    val marked = day.status != DayStatus.DayStatusType.PAST && day.status != DayStatus.DayStatusType.FUTURE
+    val cell = CalendarPalette.cellFor(day.kind)
+    val marked = day.kind != DayKind.ORDINARY
+    val date = parseIso(day.date)
 
     Box(
         Modifier
             .weight(1f)
-            .height(44.dp)
+            .height(46.dp)
             .padding(2.dp)
-            .background(bg, CircleShape)
-            .then(if (marked) Modifier.border(1.dp, fg, CircleShape) else Modifier),
+            .clickable(enabled = date != null) { date?.let(onPickDate) }
+            .then(if (marked) Modifier.background(cell.fill, CircleShape) else Modifier)
+            // Today is a ring, not a fill, so it composes with the day's kind.
+            .then(
+                if (day.isToday) Modifier.border(2.dp, CalendarPalette.todayRing, CircleShape)
+                else Modifier
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             "${day.dayOfMonth}",
             fontSize = 13.sp,
-            fontWeight = if (day.status == DayStatus.DayStatusType.TODAY) FontWeight.Bold else FontWeight.Normal,
-            color = fg
+            fontWeight = if (day.isToday) FontWeight.Bold else FontWeight.Normal,
+            color = when {
+                marked -> cell.content
+                day.isToday -> CalendarPalette.todayRing
+                else -> MaterialTheme.colorScheme.onSurface
+            }
         )
+        // A still-running period gets a dot so an open record is visible at a glance.
+        if (isOngoingStart) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 3.dp)
+                    .size(4.dp)
+                    .background(Color(0xFFB3555A), CircleShape)
+            )
+        }
+    }
+}
+
+/** Colour key for the calendar, matching the reference tracker's legend. */
+@Composable
+private fun CalendarLegend() {
+    val items = listOf(
+        "经期" to DayKind.PERIOD,
+        "预测经期" to DayKind.PREDICTED_PERIOD,
+        "排卵期" to DayKind.FERTILE,
+        "排卵日" to DayKind.OVULATION
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(top = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items.forEach { (label, kind) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(10.dp)
+                        .background(CalendarPalette.cellFor(kind).fill, CircleShape)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    label,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The drawer opened by tapping a calendar date.
+ *
+ * Both actions are always visible so the model is learnable ("arrived" / "left"
+ * are the only two verbs), but one of them is disabled when it makes no sense,
+ * with a sentence that says why. Silently hiding a button leaves the user
+ * wondering whether the tap registered.
+ */
+@Composable
+private fun DayActionSheet(
+    date: LocalDate,
+    periods: List<PeriodEntity>,
+    covering: PeriodEntity?,
+    onArrived: () -> Unit,
+    onDeparted: () -> Unit,
+    onReopen: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val alreadyStarted = periods.any { it.startDate == date.toString() }
+    // "Departed" acts on the closest period that had already started by this day.
+    // It is allowed even when that period is already closed: people mark the start,
+    // then realise the real last day was later, and being unable to move the end
+    // is the difference between a usable record and one they have to delete.
+    val preceding = remember(periods, date) {
+        periods
+            .filter { p -> p.start?.let { !it.isAfter(date) } == true }
+            .maxByOrNull { it.startDate }
+    }
+    val canDepart = preceding != null
+    val weekday = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[date.dayOfWeek.value - 1]
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+    ) {
+        Text(
+            "${date.year}年${date.monthValue}月${date.dayOfMonth}日 · $weekday",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            when {
+                covering == null && preceding == null -> "这一天之前还没有经期记录"
+                covering == null && preceding != null ->
+                    "这一天在上一次经期（${preceding.startDate} → ${preceding.endDate ?: "未结束"}）之后"
+                covering!!.isOngoing ->
+                    "这一天在 ${covering.startDate} 开始、还没标记结束的经期里"
+                else -> "这一天的经期：${covering.startDate} → ${covering.endDate}（${covering.resolvedLength()} 天）"
+            },
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(18.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = onArrived,
+                modifier = Modifier.weight(1f).height(56.dp),
+                enabled = !alreadyStarted
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("这天来了", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (alreadyStarted) "已记为开始" else "记为经期第 1 天",
+                        fontSize = 10.sp
+                    )
+                }
+            }
+            FilledTonalButton(
+                onClick = onDeparted,
+                modifier = Modifier.weight(1f).height(56.dp),
+                enabled = canDepart
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("这天走了", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        when {
+                            !canDepart -> "前面没有开始记录"
+                            preceding?.isOngoing == true -> "记为经期最后一天"
+                            else -> "把最后一天改到这里"
+                        },
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Text(
+            when {
+                !canDepart -> "「这天走了」只能标在已经开始的经期上。先在开始那天点「这天来了」。"
+                preceding?.isOngoing == true ->
+                    "标了结束之后，这次经期的天数会算进平均经期。"
+                else -> "会把 ${preceding?.startDate} 那次经期的结束日改成这一天（现在是 ${preceding?.endDate}）。"
+            },
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // Manage the record this day belongs to. Falls back to the preceding period
+        // so a day *after* a closed period can still reach that record's delete and
+        // undo actions — otherwise a mistyped end date would be unreachable except
+        // through the start day.
+        val manage = covering ?: preceding
+        if (manage != null) {
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!manage.isOngoing) {
+                    OutlinedButton(onClick = onReopen, modifier = Modifier.weight(1f)) {
+                        Text("撤销结束", fontSize = 13.sp)
+                    }
+                }
+                OutlinedButton(onClick = onDelete, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = Color(0xFFE91E63)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("删除整条", fontSize = 13.sp, color = Color(0xFFE91E63))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+            Text("关闭", fontSize = 13.sp)
+        }
     }
 }
 
 @Composable
-private fun HistoryCard(periods: List<PeriodEntity>, onRemove: (String) -> Unit) {
+private fun HistoryCard(
+    periods: List<PeriodEntity>,
+    onRemove: (String) -> Unit,
+    onFinishToday: () -> Unit
+) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text("历史记录", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             if (periods.isEmpty()) {
                 Text(
-                    "还没有记录，点下面的按钮添加第一条",
+                    "还没有记录，点日历选「这天来了」，或点下面的按钮",
                     Modifier.fillMaxWidth().padding(vertical = 16.dp),
                     textAlign = TextAlign.Center,
                     fontSize = 14.sp,
@@ -369,19 +765,33 @@ private fun HistoryCard(periods: List<PeriodEntity>, onRemove: (String) -> Unit)
                 )
             } else {
                 periods.forEach { p ->
-                    val end = parseIso(p.startDate)?.plusDays((p.length - 1).toLong())
-                        ?.format(DateTimeFormatter.ISO_LOCAL_DATE)
+                    val end = p.endDate
+                        ?: parseIso(p.startDate)?.plusDays((p.length - 1).toLong())
+                            ?.format(DateTimeFormatter.ISO_LOCAL_DATE)
+                    val lenLabel = p.resolvedLength()?.let { "$it 天" } ?: "进行中"
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("${p.startDate} → ${end ?: "?"}", fontSize = 14.sp)
                             Text(
-                                "持续 ${p.length} 天",
+                                if (p.isOngoing) "${p.startDate} → 未结束"
+                                else "${p.startDate} → ${end ?: "?"}",
+                                fontSize = 14.sp,
+                                fontWeight = if (p.isOngoing) FontWeight.Bold else FontWeight.Normal,
+                                color = if (p.isOngoing) Color(0xFFE2725B)
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "持续 $lenLabel",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        if (p.isOngoing) {
+                            TextButton(onClick = onFinishToday) {
+                                Text("今天走了", fontSize = 12.sp)
+                            }
                         }
                         IconButton(onClick = { onRemove(p.startDate) }) {
                             Icon(Icons.Default.Delete, contentDescription = "删除", tint = Color(0xFFE91E63))
@@ -393,40 +803,199 @@ private fun HistoryCard(periods: List<PeriodEntity>, onRemove: (String) -> Unit)
     }
 }
 
+/**
+ * A snapping wheel column.
+ *
+ * Not built on Material's DatePicker because the request was specifically for a
+ * scroll wheel. It uses only stable APIs: a LazyColumn whose vertical content
+ * padding is half the leftover height, so the item at the top of the viewport is
+ * the centred one. After a drag settles, the list snaps to the nearest item and
+ * that item is reported as the selection.
+ */
 @Composable
-private fun AddPeriodDialog(onDismiss: () -> Unit, onConfirm: (String, Int) -> Unit) {
-    var dateText by remember { mutableStateOf(LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)) }
-    var lengthText by remember { mutableStateOf("5") }
+private fun WheelPicker(
+    items: List<String>,
+    selectedIndex: Int,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    itemHeight: Dp = 36.dp,
+    visibleCount: Int = 5
+) {
+    val lastIndex = (items.size - 1).coerceAtLeast(0)
+    val state = rememberLazyListState()
+    val itemHeightPx = with(LocalDensity.current) { itemHeight.toPx() }
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    val onSurface = MaterialTheme.colorScheme.onSurface
+
+    // Follow selection changes that originate outside the wheel, e.g. the day
+    // count shrinking when a shorter month is chosen.
+    LaunchedEffect(selectedIndex, items.size) {
+        val target = selectedIndex.coerceIn(0, lastIndex)
+        if (state.firstVisibleItemIndex != target || state.firstVisibleItemScrollOffset != 0) {
+            state.scrollToItem(target)
+        }
+    }
+
+    // Snap to the nearest row once scrolling stops, then publish the selection.
+    LaunchedEffect(state, items.size) {
+        snapshotFlow {
+            Triple(
+                state.isScrollInProgress,
+                state.firstVisibleItemIndex,
+                state.firstVisibleItemScrollOffset
+            )
+        }.collect { (scrolling, index, offset) ->
+            if (scrolling) return@collect
+            if (offset != 0) {
+                val target = (if (offset > itemHeightPx / 2f) index + 1 else index)
+                    .coerceIn(0, lastIndex)
+                state.animateScrollToItem(target)
+            } else {
+                val settled = index.coerceIn(0, lastIndex)
+                if (settled != selectedIndex) onSelected(settled)
+            }
+        }
+    }
+
+    Box(
+        modifier.height(itemHeight * visibleCount),
+        contentAlignment = Alignment.Center
+    ) {
+        LazyColumn(
+            state = state,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(vertical = itemHeight * (visibleCount / 2))
+        ) {
+            items(items.size) { index ->
+                val isCentred = index == selectedIndex
+                Box(
+                    Modifier.fillMaxWidth().height(itemHeight),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = items[index],
+                        fontSize = if (isCentred) 17.sp else 14.sp,
+                        fontWeight = if (isCentred) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isCentred) onSurface else outline
+                    )
+                }
+            }
+        }
+        // Selection band.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(itemHeight)
+                .border(1.dp, outline, RoundedCornerShape(6.dp))
+        )
+    }
+}
+
+/**
+ * Records a period with wheel pickers instead of a typed date.
+ *
+ * Typing YYYY-MM-DD was both slow and error-prone; the wheels cannot produce an
+ * invalid date, the day column follows the chosen month (leap years included),
+ * and the length defaults to the user's own average.
+ */
+@Composable
+private fun AddPeriodDialog(
+    defaultLength: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (String, Int) -> Unit
+) {
+    val today = remember { LocalDate.now() }
+    val years = remember(today) { ((today.year - 5)..(today.year + 1)).toList() }
+    val lengthOptions = remember { (2..10).toList() }
+
+    var yearIndex by remember { mutableStateOf(years.indexOf(today.year).coerceAtLeast(0)) }
+    var monthIndex by remember { mutableStateOf(today.monthValue - 1) }
+    var dayIndex by remember { mutableStateOf(today.dayOfMonth - 1) }
+    var lengthIndex by remember {
+        mutableStateOf(lengthOptions.indexOf(defaultLength).takeIf { it >= 0 } ?: 4)
+    }
+
+    val year = years[yearIndex]
+    val month = monthIndex + 1
+    val daysInMonth = remember(year, month) { YearMonth.of(year, month).lengthOfMonth() }
+    val day = (dayIndex + 1).coerceIn(1, daysInMonth)
+    val length = lengthOptions[lengthIndex.coerceIn(0, lengthOptions.lastIndex)]
+
+    fun jumpTo(date: LocalDate) {
+        years.indexOf(date.year).takeIf { it >= 0 }?.let { yearIndex = it }
+        monthIndex = date.monthValue - 1
+        dayIndex = date.dayOfMonth - 1
+    }
+
+    // Keep the day wheel inside the chosen month.
+    LaunchedEffect(year, month) {
+        if (dayIndex > daysInMonth - 1) dayIndex = daysInMonth - 1
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("记录经期") },
+        title = { Text("按日期录入经期") },
         text = {
-            Column {
-                OutlinedTextField(
-                    value = dateText,
-                    onValueChange = { dateText = it },
-                    label = { Text("开始日期 YYYY-MM-DD") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { jumpTo(today) }) { Text("今天") }
+                    TextButton(onClick = { jumpTo(today.minusDays(1)) }) { Text("昨天") }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    WheelPicker(
+                        items = years.map { it.toString() },
+                        selectedIndex = yearIndex,
+                        onSelected = { yearIndex = it },
+                        modifier = Modifier.weight(1.3f)
+                    )
+                    WheelPicker(
+                        items = (1..12).map { it.toString() },
+                        selectedIndex = monthIndex,
+                        onSelected = { monthIndex = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                    WheelPicker(
+                        items = (1..daysInMonth).map { it.toString() },
+                        selectedIndex = (dayIndex).coerceIn(0, daysInMonth - 1),
+                        onSelected = { dayIndex = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "经期持续",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = lengthText,
-                    onValueChange = { lengthText = it.filter(Char::isDigit) },
-                    label = { Text("持续天数 (2-10)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                WheelPicker(
+                    items = lengthOptions.map { "$it 天" },
+                    selectedIndex = lengthIndex,
+                    onSelected = { lengthIndex = it },
+                    modifier = Modifier.fillMaxWidth(0.55f),
+                    itemHeight = 32.dp,
+                    visibleCount = 3
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    // Braces are required: Kotlin treats CJK characters as
+                    // identifier characters, so "$year年" would parse as a
+                    // variable named "year年".
+                    "${year}年${month}月${day}日 · 持续 $length 天",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val date = parseIso(dateText.trim())
-                val length = lengthText.toIntOrNull()
-                if (date != null && length != null && length in 2..10) {
-                    onConfirm(dateText.trim(), length)
-                }
+                onConfirm(LocalDate.of(year, month, day).toString(), length)
             }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }

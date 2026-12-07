@@ -3,7 +3,6 @@ package com.example.periodwidget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
-import android.widget.RemoteViews
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -11,13 +10,13 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 /**
  * Reads the database off the main thread and re-renders every placed widget.
  *
- * The provider itself cannot do this: onUpdate runs on the main thread, so any
- * database read there would be both illegal and invisible in the UI thread's
- * lifecycle. WorkManager is the supported place for it.
+ * Both widget sizes are handled here because they share one data read; each
+ * component gets the layout that matches its size.
  */
 class WidgetUpdateWorker(
     context: Context,
@@ -27,16 +26,26 @@ class WidgetUpdateWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             val app = applicationContext as PeriodWidgetApplication
-            val periods = PeriodRepository(app.database.periodDao()).periodsOnce()
+            val periods = app.store.all()
             val stats = CycleCalculator.computeStats(periods)
-            val todayStatus = CycleCalculator.describeToday(periods, stats)
+            val today = LocalDate.now()
+            val kind = CycleCalculator.getDayStatus(today, periods, stats).kind
+            // The two sizes cannot share one string: the 2x1 cell is half as wide
+            // and would ellipsise the long sentence.
+            val longStatus = CycleCalculator.describeToday(periods, stats)
+            val shortStatus = CycleCalculator.describeTodayCompact(periods, stats)
 
             val manager = AppWidgetManager.getInstance(applicationContext)
-            val ids = manager.getAppWidgetIds(
-                ComponentName(applicationContext, PeriodWidgetProvider::class.java)
-            )
-            for (id in ids) {
-                manager.updateAppWidget(id, buildViews(applicationContext, id, stats, todayStatus))
+            for (target in targets(applicationContext)) {
+                val status = if (target.compact) shortStatus else longStatus
+                for (id in manager.getAppWidgetIds(target.component)) {
+                    manager.updateAppWidget(
+                        id,
+                        WidgetRenderer.render(
+                            applicationContext, id, target.compact, stats, kind, status
+                        )
+                    )
+                }
             }
             Result.success()
         } catch (t: Throwable) {
@@ -44,59 +53,14 @@ class WidgetUpdateWorker(
         }
     }
 
-    private fun buildViews(
-        context: Context,
-        appWidgetId: Int,
-        stats: CycleStats,
-        todayStatus: String
-    ): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_layout)
+    private data class Target(val component: ComponentName, val compact: Boolean)
 
-        views.setTextViewText(R.id.tv_today_status, todayStatus)
-        views.setTextViewText(
-            R.id.tv_cycle_info,
-            context.getString(R.string.widget_cycle_info, stats.cycleLength, stats.periodLength)
-        )
-        views.setTextViewText(
-            R.id.tv_next_period,
-            stats.nextPredicted?.let { context.getString(R.string.widget_next_period, it) }
-                ?: context.getString(R.string.widget_no_prediction)
-        )
-
-        val (icon, color) = WidgetStyle.forToday(stats)
-        views.setImageViewResource(R.id.iv_status_icon, icon)
-        views.setTextColor(R.id.tv_today_status, color)
-
-        // Tap anywhere on the widget body to open the app.
-        views.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context, appWidgetId))
-
-        // The quick-add chip jumps straight to the add dialog.
-        views.setOnClickPendingIntent(
-            R.id.btn_add_period,
-            openAppIntent(context, appWidgetId + ADD_REQUEST_OFFSET, PeriodWidgetProvider.EXTRA_OPEN_ADD)
-        )
-        return views
-    }
-
-    private fun openAppIntent(
-        context: Context,
-        requestCode: Int,
-        extra: String? = null
-    ): android.app.PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (extra != null) putExtra(extra, true)
-        }
-        return android.app.PendingIntent.getActivity(
-            context,
-            requestCode,
-            intent,
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-        )
-    }
+    private fun targets(context: Context): List<Target> = listOf(
+        Target(ComponentName(context, PeriodWidgetProvider::class.java), compact = false),
+        Target(ComponentName(context, PeriodWidgetSmallProvider::class.java), compact = true)
+    )
 
     companion object {
-        private const val ADD_REQUEST_OFFSET = 1000
         private const val ONE_SHOT_NAME = "period_widget_update_now"
 
         /** Replace any pending one-shot so rapid saves do not queue up workers. */
@@ -106,6 +70,16 @@ class WidgetUpdateWorker(
                 ExistingWorkPolicy.REPLACE,
                 OneTimeWorkRequestBuilder<WidgetUpdateWorker>().build()
             )
+        }
+
+        /** True while at least one widget of either size is on the home screen. */
+        fun anyWidgetPlaced(context: Context): Boolean {
+            val manager = AppWidgetManager.getInstance(context)
+            val components = listOf(
+                ComponentName(context, PeriodWidgetProvider::class.java),
+                ComponentName(context, PeriodWidgetSmallProvider::class.java)
+            )
+            return components.any { manager.getAppWidgetIds(it).isNotEmpty() }
         }
     }
 }

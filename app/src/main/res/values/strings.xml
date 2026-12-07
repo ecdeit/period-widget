@@ -1,11 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">经期助手</string>
-    <string name="widget_label">经期小组件</string>
+    <string name="widget_label_2x2">经期小组件 2×2</string>
+    <string name="widget_label_2x1">经期小组件 2×1</string>
     <string name="widget_description">桌面显示今日状态、周期预测与下次经期</string>
 
-    <string name="widget_cycle_info">周期 %1$d 天 · 经期 %2$d 天</string>
+    <!-- %1$d = average cycle, %2$d = average period, %3$d = how many cycles fed it.
+         Kept short: a 2x2 cell fits roughly 18 CJK characters on this line. -->
+    <string name="widget_cycle_info">%1$d 天周期 · %2$d 天经期 · %3$d 次</string>
+    <!-- Used only while the average is still the 28-day default -->
+    <string name="widget_cycle_default">周期未定 · 经期 %1$d 天</string>
     <string name="widget_next_period">下次：%1$s</string>
     <string name="widget_no_prediction">暂无预测</string>
+    <string name="widget_overdue">已推迟 %1$d 天</string>
+    <string name="widget_stale_open">未标结束 %1$d 天</string>
+    <string name="widget_no_data">--</string>
+    <string name="widget_compact_stale">未结束</string>
+    <string name="widget_compact_overdue">已推迟</string>
     <string name="widget_add_period">＋ 记录</string>
     <string name="widget_loading">正在读取…</string>
 
