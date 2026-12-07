@@ -2,6 +2,8 @@
 
 安卓桌面小组件：记录经期，预测下次经期、排卵日与易孕期。数据只存在本机。
 
+> 版本更新内容见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v1.2.0**。
+
 ## 功能
 
 | 功能 | 说明 |
@@ -84,17 +86,20 @@ period-widget-native/
 ├── app/src/main/
 │   ├── java/com/example/periodwidget/
 │   │   ├── CycleCalculator.kt      预测算法 + 每日归类（纯函数，可单测）
+│   │   ├── Symptoms.kt             症状目录、痛感等级、规律统计（纯函数，可单测）
 │   │   ├── CalendarPalette.kt      日历配色（App 与小组件共用）
 │   │   ├── PeriodEntity.kt         记录数据类
-│   │   ├── PeriodStore.kt          SQLite 存储
+│   │   ├── PeriodStore.kt          SQLite 存储（含迁移与降级处理）
 │   │   ├── PeriodRepository.kt     数据访问 + ViewModel
 │   │   ├── PeriodWidgetProvider.kt 两种尺寸的宿主回调
 │   │   ├── WidgetRenderer.kt       按尺寸渲染 RemoteViews
 │   │   ├── WidgetUpdateWorker.kt   后台读取并刷新两种小组件
 │   │   ├── WidgetStyle.kt          状态 → 图标/颜色映射
 │   │   ├── BootReceiver.kt         开机恢复刷新任务
-│   │   └── MainActivity.kt         Compose 记录界面（日历 + 底部抽屉）
-│   ├── test/java/.../CycleCalculatorTest.kt  预测算法单测（17 条）
+│   │   └── MainActivity.kt         Compose 记录界面（日历 + 底部抽屉 + 症状编辑）
+│   ├── test/java/.../
+│   │   ├── CycleCalculatorTest.kt  预测算法单测（17 条）
+│   │   └── SymptomsTest.kt         症状存储与规律统计单测（13 条）
 │   └── res/                        小组件布局、图标、颜色、文案
 ├── build.gradle.kts
 ├── settings.gradle.kts
@@ -108,4 +113,7 @@ period-widget-native/
 - **WorkManager 承载刷新**：`AppWidgetProvider.onUpdate` 跑在主线程，不能读数据库，因此只负责调度，渲染放到 `WidgetUpdateWorker` 的 IO 线程。
 - **RemoteViews 只为白名单里的控件**：`android.widget.Space` 和 `android.view.View` 都会抛 `Class not allowed to be inflated`，启动器随即显示「Can't load widget」。分组之间要撑开高度，用空的 `LinearLayout` 配 `layout_weight`。
 - **日期存 ISO 字符串而非时间戳**：经期是「日历日」而非「时刻」，用文本存储可避免时区变化导致的日期偏移，删除也能按开始日精确匹配。
-- **APK 体积**：debug 包 15.5 MB，release 包 0.95 MB。差别来自两件事——开启 R8 + `shrinkResources`，以及不依赖 `material-icons-extended`（它含数千个矢量图标，而这里只用 4 个，已改用 `material-icons-core` 自带的 `DateRange` / `KeyboardArrowLeft` / `KeyboardArrowRight` / `Add`）。同时去掉了 `appcompat` 依赖，主题改用平台 `android:Theme.Material.Light.NoActionBar`。
+- **症状单独一张表**：`periods` 在点「来了」的瞬间就写好了，症状往往事后补填。分表意味着记录症状不必重写经期行，删除经期时连带删症状即可。表以 `start_date` 为主键，与经期用日期关联，不引入第二套 ID。
+- **必须实现 `onDowngrade`**：`SQLiteOpenHelper` 默认在降级时抛 `Can't downgrade database from version N to M`，装旧版覆盖新版会直接 FATAL 崩溃。本项目所有迁移都是加法，新 schema 是旧代码的超集，因此 `onDowngrade` 留空即可，回滚不丢数据。
+- **读列要容忍缺失**：用 `getColumnIndex` + 判负兜底，而不是 `getColumnIndexOrThrow`；读写可选表用 `try/catch` 兜 `SQLiteException`。缺列或缺表只当作「还没记录」，不让整个历史读不出来。
+- **APK 体积**：debug 包 15.5 MB，release 包约 1 MB。差别来自两件事——开启 R8 + `shrinkResources`，以及不依赖 `material-icons-extended`（它含数千个矢量图标，而这里只用 4 个，已改用 `material-icons-core` 自带的 `DateRange` / `KeyboardArrowLeft` / `KeyboardArrowRight` / `Add`）。同时去掉了 `appcompat` 依赖，主题改用平台 `android:Theme.Material.Light.NoActionBar`。
