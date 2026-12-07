@@ -36,6 +36,12 @@ class PeriodRepository(private val store: PeriodStore) {
     suspend fun remove(startDate: String) = withContext(Dispatchers.IO) { store.delete(startDate) }
 
     suspend fun clear() = withContext(Dispatchers.IO) { store.clear() }
+
+    suspend fun allSymptoms(): Map<String, PeriodSymptom> =
+        withContext(Dispatchers.IO) { store.allSymptoms() }
+
+    suspend fun saveSymptom(symptom: PeriodSymptom) =
+        withContext(Dispatchers.IO) { store.upsertSymptom(symptom) }
 }
 
 class PeriodViewModel(private val repository: PeriodRepository) : ViewModel() {
@@ -53,6 +59,12 @@ class PeriodViewModel(private val repository: PeriodRepository) : ViewModel() {
     private val _notice = MutableLiveData<String?>(null)
     val notice: LiveData<String?> = _notice
 
+    private val _symptoms = MutableLiveData<Map<String, PeriodSymptom>>(emptyMap())
+    val symptoms: LiveData<Map<String, PeriodSymptom>> = _symptoms
+
+    private val _symptomInsight = MutableLiveData<SymptomInsight?>(null)
+    val symptomInsight: LiveData<SymptomInsight?> = _symptomInsight
+
     init {
         refresh()
     }
@@ -61,9 +73,19 @@ class PeriodViewModel(private val repository: PeriodRepository) : ViewModel() {
         viewModelScope.launch {
             val list = repository.all()
             val computed = CycleCalculator.computeStats(list)
+            val symptomMap = repository.allSymptoms()
             _periods.value = list
             _stats.value = computed
+            _symptoms.value = symptomMap
+            _symptomInsight.value = SymptomAnalyzer.analyze(list, symptomMap)
             _todayStatus.value = CycleCalculator.describeToday(list, computed)
+        }
+    }
+
+    fun saveSymptom(symptom: PeriodSymptom) {
+        viewModelScope.launch {
+            repository.saveSymptom(symptom)
+            refresh()
         }
     }
 
