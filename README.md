@@ -8,9 +8,11 @@
 |------|------|
 | 桌面小组件 | **2×2** 与 **2×1** 两种尺寸，各自独立可选；点「＋记录」直接跳转录入 |
 | 智能预测 | 按历史记录算平均周期，预测下次经期、排卵日、易孕窗口 |
+| **点日期记录** | 点日历上任意一天，下方弹出抽屉，选「这天来了」或「这天走了」 |
+| **自动重算** | 一标「来了／走了」立刻按新数据重算周期、排卵日与下次经期 |
 | 日历视图 | 月历按参考配色标记：经期／预测经期／排卵期／排卵日，今天为金色圆环 |
-| 历史记录 | 增删记录，**所有**历史经期都会在日历上标出 |
-| 记录经期 | **滚轮选择日期**（年/月/日三列 + 持续天数），带「今天／昨天」快捷按钮，日列随月份自动调整 |
+| 历史记录 | 增删记录，**所有**历史经期都会在日历上标出；进行中的记录带小圆点 |
+| 记录经期 | 也保留**滚轮选择日期**（年/月/日三列 + 持续天数）的录入方式 |
 | 自动刷新 | WorkManager 每 30 分钟刷新；开机自动恢复 |
 | 隐私 | 无网络权限，数据仅存本机 SQLite |
 
@@ -28,9 +30,18 @@
 
 ## 预测逻辑
 
+记录用**开始日 + 结束日**两个日期，结束日为空表示"这次还没走"。这个区分是有意义的：只标了开始的经期不能按半截天数计入平均。
+
 平均周期取相邻两次经期开始日的间隔，**只采纳 21–45 天的区间**，把明显异常的长间隔（例如 91 天）排除，避免一次漏记就带偏后续所有预测。记录不足两条时使用 28 天默认值。
 
+**近期周期权重更高**（比值 0.8 的几何衰减）：身体的周期会漂移，半年前的记录不该和上个月一样算。三个间隔 40/40/24 的话，简单平均是 35，加权后是 31。
+
 排卵日 = 上次经期开始日 + (平均周期 − 14)；易孕期 = 排卵日前 5 天至后 1 天。
+
+两个边界情况按"宁可提示、不要瞎猜"处理：
+
+- **逾期未至**：预告日期已过但没新记录时，显示「已推迟 N 天」，不再把过去的日期当未来。
+- **忘了标结束**：一次经期超过 10 天仍未标结束，日历不再把它一路染到今天（会让整月变红、并显示"第 36 天"），改为提示「上次经期没标结束」，等用户补上结束日再算。
 
 ## 在 GitHub Actions 上编译（无需本地环境）
 
@@ -70,7 +81,8 @@ period-widget-native/
 │   │   ├── WidgetUpdateWorker.kt   后台读取并刷新两种小组件
 │   │   ├── WidgetStyle.kt          状态 → 图标/颜色映射
 │   │   ├── BootReceiver.kt         开机恢复刷新任务
-│   │   └── MainActivity.kt         Compose 记录界面
+│   │   └── MainActivity.kt         Compose 记录界面（日历 + 底部抽屉）
+│   ├── test/java/.../CycleCalculatorTest.kt  预测算法单测（17 条）
 │   └── res/                        小组件布局、图标、颜色、文案
 ├── build.gradle.kts
 ├── settings.gradle.kts
@@ -82,5 +94,6 @@ period-widget-native/
 - **AGP 8.5.2 + Gradle 8.9**：AGP 8.5 要求 Gradle ≥ 8.7，8.9 是验证过的组合。
 - **不用 Room / kapt**：只有一张表，手写 `SQLiteOpenHelper` 即可。Room 会引入注解处理器，而 `kotlin-kapt` 在根 `plugins {}` 块里声明版本会因缺少 plugin marker 而解析失败，属于纯增加的构建风险。
 - **WorkManager 承载刷新**：`AppWidgetProvider.onUpdate` 跑在主线程，不能读数据库，因此只负责调度，渲染放到 `WidgetUpdateWorker` 的 IO 线程。
-- **RemoteViews 的颜色要用 `Context.getColor` 解析**：`setTextColor` 收的是 ARGB int，直接传颜色资源 ID 会得到错误颜色。
+- **RemoteViews 只为白名单里的控件**：`android.widget.Space` 和 `android.view.View` 都会抛 `Class not allowed to be inflated`，启动器随即显示「Can't load widget」。分组之间要撑开高度，用空的 `LinearLayout` 配 `layout_weight`。
 - **日期存 ISO 字符串而非时间戳**：经期是「日历日」而非「时刻」，用文本存储可避免时区变化导致的日期偏移，删除也能按开始日精确匹配。
+- **APK 体积**：debug 包 15.5 MB，release 包 0.95 MB。差别来自两件事——开启 R8 + `shrinkResources`，以及不依赖 `material-icons-extended`（它含数千个矢量图标，而这里只用 4 个，已改用 `material-icons-core` 自带的 `DateRange` / `KeyboardArrowLeft` / `KeyboardArrowRight` / `Add`）。同时去掉了 `appcompat` 依赖，主题改用平台 `android:Theme.Material.Light.NoActionBar`。

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.PeriodWidget" parent="Theme.AppCompat.DayNight.NoActionBar" />
+    <!-- Platform theme: the activity is Compose-only, so AppCompat's theme
+         machinery (and the dependency behind it) is not needed. -->
+    <style name="Theme.PeriodWidget" parent="android:Theme.Material.Light.NoActionBar" />
 </resources>

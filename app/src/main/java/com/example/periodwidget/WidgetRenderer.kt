@@ -40,14 +40,25 @@ object WidgetRenderer {
         val look = WidgetStyle.forKind(kind)
 
         views.setTextViewText(R.id.tv_today_status, todayStatus)
-        views.setTextViewText(
-            R.id.tv_next_period,
-            stats.nextPredicted?.takeLast(5) ?: "--"
-        )
+        // The 2x1 cell has room for the date alone; "下次：" plus a date is enough
+        // to squeeze the status text into an ellipsis.
+        views.setTextViewText(R.id.tv_next_period, compactNextLabel(context, stats))
         views.setImageViewResource(R.id.iv_status_icon, look.icon)
         views.setTextColor(R.id.tv_today_status, context.getColor(look.colorRes))
+        views.setTextColor(R.id.tv_next_period, context.getColor(look.colorRes))
         views.setOnClickPendingIntent(R.id.widget_root, openApp(context, appWidgetId))
         return views
+    }
+
+    /** Date only, or a two-character state when there is no usable date. */
+    private fun compactNextLabel(context: Context, stats: CycleStats): String {
+        val next = stats.nextPredicted
+            ?: return context.getString(R.string.widget_no_data)
+        return when {
+            stats.staleOpenDays > 0 -> context.getString(R.string.widget_compact_stale)
+            stats.overdueDays > 0 -> context.getString(R.string.widget_compact_overdue)
+            else -> next.takeLast(5)
+        }
     }
 
     /** 2x2: status, cycle summary, next period, quick-add chip. */
@@ -62,15 +73,8 @@ object WidgetRenderer {
         val look = WidgetStyle.forKind(kind)
 
         views.setTextViewText(R.id.tv_today_status, todayStatus)
-        views.setTextViewText(
-            R.id.tv_cycle_info,
-            context.getString(R.string.widget_cycle_info, stats.cycleLength, stats.periodLength)
-        )
-        views.setTextViewText(
-            R.id.tv_next_period,
-            stats.nextPredicted?.let { context.getString(R.string.widget_next_period, it) }
-                ?: context.getString(R.string.widget_no_prediction)
-        )
+        views.setTextViewText(R.id.tv_cycle_info, cycleInfo(context, stats))
+        views.setTextViewText(R.id.tv_next_period, nextPeriodLabel(context, stats))
         views.setImageViewResource(R.id.iv_status_icon, look.icon)
         views.setTextColor(R.id.tv_today_status, context.getColor(look.colorRes))
 
@@ -80,6 +84,41 @@ object WidgetRenderer {
             openApp(context, appWidgetId + ADD_REQUEST_OFFSET, WIDGET_EXTRA_OPEN_ADD)
         )
         return views
+    }
+
+    /**
+     * The summary line. It says how many cycles the average came from, because
+     * "周期 28 天" when the number is really the fallback default is a lie the user
+     * would act on.
+     */
+    private fun cycleInfo(context: Context, stats: CycleStats): String = when {
+        stats.usingDefaultCycle ->
+            context.getString(R.string.widget_cycle_default, stats.periodLength)
+        else ->
+            context.getString(
+                R.string.widget_cycle_info,
+                stats.cycleLength,
+                stats.periodLength,
+                stats.cycleSamples
+            )
+    }
+
+    /**
+     * Next-period line. Two states replace the date, both for the same reason: a
+     * number the user cannot act on is worse than a sentence telling them what to
+     * fix. An overdue forecast is late; an unclosed record makes every number
+     * downstream unreliable.
+     */
+    private fun nextPeriodLabel(context: Context, stats: CycleStats): String {
+        val next = stats.nextPredicted
+            ?: return context.getString(R.string.widget_no_prediction)
+        return when {
+            stats.staleOpenDays > 0 ->
+                context.getString(R.string.widget_stale_open, stats.staleOpenDays)
+            stats.overdueDays > 0 ->
+                context.getString(R.string.widget_overdue, stats.overdueDays)
+            else -> context.getString(R.string.widget_next_period, next.takeLast(5))
+        }
     }
 
     private fun openApp(context: Context, requestCode: Int, extra: String? = null): PendingIntent {

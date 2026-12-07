@@ -30,15 +30,19 @@ class WidgetUpdateWorker(
             val stats = CycleCalculator.computeStats(periods)
             val today = LocalDate.now()
             val kind = CycleCalculator.getDayStatus(today, periods, stats).kind
-            val todayStatus = CycleCalculator.describeToday(periods, stats)
+            // The two sizes cannot share one string: the 2x1 cell is half as wide
+            // and would ellipsise the long sentence.
+            val longStatus = CycleCalculator.describeToday(periods, stats)
+            val shortStatus = CycleCalculator.describeTodayCompact(periods, stats)
 
             val manager = AppWidgetManager.getInstance(applicationContext)
             for (target in targets(applicationContext)) {
+                val status = if (target.compact) shortStatus else longStatus
                 for (id in manager.getAppWidgetIds(target.component)) {
                     manager.updateAppWidget(
                         id,
                         WidgetRenderer.render(
-                            applicationContext, id, target.compact, stats, kind, todayStatus
+                            applicationContext, id, target.compact, stats, kind, status
                         )
                     )
                 }

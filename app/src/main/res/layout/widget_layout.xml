@@ -3,6 +3,9 @@
   2x2 widget: status, cycle summary, next period, and a quick-add chip.
   RemoteViews supports only a fixed view set, so this stays plain
   LinearLayout/TextView/ImageView with no data binding.
+
+  The spacer takes the leftover height so the chip sits on the bottom edge
+  instead of the whole block clustering at the top of a 2x2 cell.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -20,8 +23,8 @@
 
         <ImageView
             android:id="@+id/iv_status_icon"
-            android:layout_width="26dp"
-            android:layout_height="26dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
             android:layout_marginEnd="8dp"
             android:src="@drawable/ic_calendar"
             android:contentDescription="@string/label_today_status" />
@@ -32,7 +35,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="@string/widget_loading"
-            android:textSize="15sp"
+            android:textSize="14sp"
             android:textStyle="bold"
             android:textColor="@color/text_primary"
             android:maxLines="2"
@@ -43,7 +46,7 @@
         android:id="@+id/tv_cycle_info"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:text="@string/widget_loading"
         android:textSize="11sp"
         android:textColor="@color/text_secondary"
@@ -59,15 +62,26 @@
         android:textSize="12sp"
         android:textStyle="bold"
         android:textColor="@color/cal_predicted_on"
-        android:maxLines="1"
+        android:maxLines="2"
         android:ellipsize="end" />
+
+    <!--
+      RemoteViews only accepts its whitelisted widget classes: android.widget.Space
+      and android.view.View both throw "Class not allowed to be inflated" and the
+      launcher then shows "Can't load widget". An empty LinearLayout is on the list
+      and behaves the same as a weighted spacer.
+    -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical" />
 
     <TextView
         android:id="@+id/btn_add_period"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="end"
-        android:layout_marginTop="8dp"
         android:paddingLeft="12dp"
         android:paddingRight="12dp"
         android:paddingTop="5dp"
