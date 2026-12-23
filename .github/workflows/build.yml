@@ -1,4 +1,14 @@
-name: Build Debug APK
+name: Build CI APK (CI-signed, not installable over a release build)
+
+# NOTE ON SIGNING
+# The release APK is signed locally with a fixed key that lives outside the
+# repository (keystore.properties is git-ignored). A GitHub runner has no such
+# key, so the debug APK produced here is signed with whatever debug key the
+# runner generates: its signature differs every run and from the release build.
+# Installing it OVER an existing install therefore fails (Android demands a
+# matching signature) and uninstalling first wipes the user's data.
+# This workflow is a build verification only. For an APK that installs over an
+# existing version, build locally with keystore.properties in place.
 
 on:
   push:
@@ -10,7 +20,7 @@ permissions:
 
 jobs:
   build:
-    name: Build APK
+    name: Build APK (CI signature)
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
