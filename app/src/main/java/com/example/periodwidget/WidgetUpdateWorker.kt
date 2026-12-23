@@ -47,6 +47,8 @@ class WidgetUpdateWorker(
                     )
                 }
             }
+            // Keep the midnight alarm armed even if a provider callback was missed.
+            WidgetAlarmScheduler.schedule(applicationContext)
             Result.success()
         } catch (t: Throwable) {
             Result.retry()

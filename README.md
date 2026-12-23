@@ -18,7 +18,7 @@
 | 日历视图 | 月历按参考配色标记：经期／预测经期／排卵期／排卵日，今天为金色圆环 |
 | 历史记录 | 增删记录，**所有**历史经期都会在日历上标出；进行中的记录带小圆点 |
 | 记录经期 | 也保留**滚轮选择日期**（年/月/日三列 + 持续天数）的录入方式 |
-| 自动刷新 | WorkManager 每 30 分钟刷新；开机自动恢复 |
+| 自动刷新 | 本地零点精确闹钟刷新（WorkManager 每 30 分钟兜底）；开机/改时间自动重排 |
 | 隐私 | 无网络权限，数据仅存本机 SQLite |
 
 ## 日历配色
@@ -138,7 +138,8 @@ period-widget-native/
 │   │   ├── WidgetRenderer.kt       按尺寸渲染 RemoteViews
 │   │   ├── WidgetUpdateWorker.kt   后台读取并刷新两种小组件
 │   │   ├── WidgetStyle.kt          状态 → 图标/颜色映射
-│   │   ├── BootReceiver.kt         开机恢复刷新任务
+│   │   ├── BootReceiver.kt         开机/更新/改时区后恢复刷新任务
+│   │   ├── WidgetAlarmScheduler.kt 本地零点精确闹钟（刷新 + 次日重排）
 │   │   └── MainActivity.kt         Compose 记录界面（日历 + 底部抽屉 + 症状编辑）
 │   ├── test/java/.../
 │   │   ├── CycleCalculatorTest.kt  预测算法单测（17 条）
@@ -155,6 +156,7 @@ period-widget-native/
 - **AGP 8.5.2 + Gradle 8.9**：AGP 8.5 要求 Gradle ≥ 8.7，8.9 是验证过的组合。
 - **不用 Room / kapt**：只有一张表，手写 `SQLiteOpenHelper` 即可。Room 会引入注解处理器，而 `kotlin-kapt` 在根 `plugins {}` 块里声明版本会因缺少 plugin marker 而解析失败，属于纯增加的构建风险。
 - **WorkManager 承载刷新**：`AppWidgetProvider.onUpdate` 跑在主线程，不能读数据库，因此只负责调度，渲染放到 `WidgetUpdateWorker` 的 IO 线程。
+- **零点精确闹钟**：小组件的文案依赖「今天」，跨天后必须重算。WorkManager 会被 Doze/省电/国产后台策略推迟，只靠它会出现「不打开软件小组件就不更新」。因此用 `AlarmManager` 在本地零点 05 秒精确触发一次刷新，并在触发后自动排下一天；`USE_EXACT_ALARM` 让窗口为 0（拿不到权限时退回不精确闹钟，一小时窗口内仍会刷）。
 - **RemoteViews 只为白名单里的控件**：`android.widget.Space` 和 `android.view.View` 都会抛 `Class not allowed to be inflated`，启动器随即显示「Can't load widget」。分组之间要撑开高度，用空的 `LinearLayout` 配 `layout_weight`。
 - **日期存 ISO 字符串而非时间戳**：经期是「日历日」而非「时刻」，用文本存储可避免时区变化导致的日期偏移，删除也能按开始日精确匹配。
 - **症状单独一张表**：`periods` 在点「来了」的瞬间就写好了，症状往往事后补填。分表意味着记录症状不必重写经期行，删除经期时连带删症状即可。表以 `start_date` 为主键，与经期用日期关联，不引入第二套 ID。

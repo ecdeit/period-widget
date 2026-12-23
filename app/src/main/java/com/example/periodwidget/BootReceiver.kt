@@ -16,6 +16,7 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 WidgetUpdateWorker.enqueueNow(context)
+                WidgetAlarmScheduler.schedule(context)
 
                 val request = PeriodicWorkRequestBuilder<WidgetUpdateWorker>(
                     REFRESH_INTERVAL_MINUTES, TimeUnit.MINUTES
@@ -25,6 +26,13 @@ class BootReceiver : BroadcastReceiver() {
                     ExistingPeriodicWorkPolicy.KEEP,
                     request
                 )
+            }
+            // The date rolled over (day change or a manual clock/timezone edit):
+            // re-arm the next midnight alarm and repaint right away.
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED -> {
+                WidgetUpdateWorker.enqueueNow(context)
+                WidgetAlarmScheduler.schedule(context)
             }
         }
     }

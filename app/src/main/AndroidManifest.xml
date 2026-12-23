@@ -4,6 +4,11 @@
 
     <!-- Re-arm the refresh worker after a reboot or an app update. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Exact daily midnight refresh. USE_EXACT_ALARM is granted at install for
+         alarm/calendar apps; without it SCHEDULE_EXACT_ALARM stays denied on API 34
+         and the alarm falls back to a up-to-one-hour window. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <application
         android:name=".PeriodWidgetApplication"
@@ -69,8 +74,16 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <!-- Own alarm: fires at local midnight so the date-dependent text and the
+             prediction are right without the app being opened. -->
+        <receiver
+            android:name=".WidgetRefreshReceiver"
+            android:exported="false" />
 
     </application>
 
