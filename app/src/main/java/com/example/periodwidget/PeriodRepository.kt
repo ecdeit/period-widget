@@ -42,6 +42,29 @@ class PeriodRepository(private val store: PeriodStore) {
 
     suspend fun saveSymptom(symptom: PeriodSymptom) =
         withContext(Dispatchers.IO) { store.upsertSymptom(symptom) }
+
+    /** Everything, in the backup format. */
+    suspend fun exportJson(): String = withContext(Dispatchers.IO) {
+        DataExport.encode(store.all(), store.allSymptoms())
+    }
+
+    /**
+     * Replace the local data with the contents of a backup.
+     *
+     * Restoring is a merge, not a wipe-then-write: a backup taken last month must not
+     * delete the periods recorded since. Existing rows are kept, and only dates the
+     * backup does not mention are left untouched. Returns how many rows were written.
+     */
+    suspend fun importJson(text: String): Int = withContext(Dispatchers.IO) {
+        val payload = DataExport.decode(text)
+        for (p in payload.periods) {
+            store.upsert(p.startDate, p.endDate, p.length)
+        }
+        for (s in payload.symptoms) {
+            store.upsertSymptom(s)
+        }
+        payload.periods.size
+    }
 }
 
 class PeriodViewModel(private val repository: PeriodRepository) : ViewModel() {
@@ -85,6 +108,26 @@ class PeriodViewModel(private val repository: PeriodRepository) : ViewModel() {
     fun saveSymptom(symptom: PeriodSymptom) {
         viewModelScope.launch {
             repository.saveSymptom(symptom)
+            refresh()
+        }
+    }
+
+    /** Serialised backup text, handed to the caller to write somewhere. */
+    fun exportData(onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            onReady(repository.exportJson())
+        }
+    }
+
+    /** Restore from backup text; reports the result through [notice]. */
+    fun importData(text: String) {
+        viewModelScope.launch {
+            try {
+                val n = repository.importJson(text)
+                _notice.value = "已从备份恢复 $n 条记录"
+            } catch (e: Exception) {
+                _notice.value = "备份文件读不出来：${e.message ?: "格式不对"}"
+            }
             refresh()
         }
     }
@@ -143,6 +186,11 @@ class PeriodViewModel(private val repository: PeriodRepository) : ViewModel() {
 
     fun consumeNotice() {
         _notice.value = null
+    }
+
+    /** Show a one-off message (export/import results, which come from the UI layer). */
+    fun postNotice(text: String) {
+        _notice.value = text
     }
 
     class Factory(private val repository: PeriodRepository) : ViewModelProvider.Factory {

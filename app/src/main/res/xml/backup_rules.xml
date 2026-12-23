@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Auto Backup (API 23-30): which files may leave the device.
+
+  The database IS included. The whole value of this app is the history the user typed
+  in, and excluding it meant a reinstall or a phone migration silently erased it.
+  This file used to exclude "period_db" — a filename that no longer exists (the store
+  is period_store.db), so the rule was dead and the database was being backed up by
+  accident rather than by decision.
+-->
 <full-backup-content>
-    <exclude domain="database" path="period_db" />
+    <include domain="database" path="period_store.db" />
+    <include domain="sharedpref" path="." />
 </full-backup-content>

@@ -1,9 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Data extraction rules for API 31+.
+
+  Both cloud backup and device-to-device transfer include the period database: the
+  history is the only thing the user cannot recreate, and it must survive a reinstall
+  or a new phone. The old rule excluded "period_db", a filename that has not existed
+  since the store was renamed to period_store.db, so it excluded nothing.
+-->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="database" path="period_db" />
+        <include domain="database" path="period_store.db" />
+        <include domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="database" path="period_db" />
+        <include domain="database" path="period_store.db" />
+        <include domain="sharedpref" path="." />
     </device-transfer>
 </data-extraction-rules>

@@ -2,7 +2,9 @@ package com.example.periodwidget
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -139,6 +141,47 @@ private fun PeriodScreen(
     val sheetState = rememberModalBottomSheetState()
     val today = remember { LocalDate.now() }
 
+    // Backup uses the system file pickers rather than a fixed path: the app has no
+    // storage permission, and a user-chosen location is what makes the file findable
+    // again after a reinstall.
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportData { text ->
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    }
+                }.onSuccess {
+                    viewModel.postNotice("已导出到所选位置")
+                }.onFailure {
+                    viewModel.postNotice("导出失败：${it.message ?: "无法写入"}")
+                }
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    input.readBytes().toString(Charsets.UTF_8)
+                }
+            }.onSuccess { text ->
+                if (text.isNullOrBlank()) {
+                    viewModel.postNotice("文件是空的")
+                } else {
+                    viewModel.importData(text)
+                }
+            }.onFailure {
+                viewModel.postNotice("读不到文件：${it.message ?: "无法打开"}")
+            }
+        }
+    }
+
     // The widget's quick-add button sets the extra on the launch intent, so the
     // dialog has to open once after the first composition. LaunchedEffect keeps
     // the state write out of the composition phase.
@@ -215,6 +258,13 @@ private fun PeriodScreen(
             Spacer(Modifier.width(8.dp))
             Text("按日期录入（滚轮）", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
+
+        Spacer(Modifier.height(14.dp))
+        BackupCard(
+            hasData = periods.isNotEmpty(),
+            onExport = { exportLauncher.launch(DataExport.suggestedFileName()) },
+            onImport = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+        )
         Spacer(Modifier.height(32.dp))
     }
 
@@ -291,6 +341,54 @@ private fun PeriodScreen(
                 symptomTarget = null
             }
         )
+    }
+}
+
+/**
+ * Export / import controls.
+ *
+ * The copy says why this exists rather than just naming the action: a user who has
+ * never lost data has no reason to click "备份". Naming the concrete risk (换签名
+ * 必须卸载、换手机) is what makes someone actually use it.
+ */
+@Composable
+private fun BackupCard(
+    hasData: Boolean,
+    onExport: () -> Unit,
+    onImport: () -> Unit
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("备份与恢复", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "备份文件存在你自己选的位置。换手机、或某次更新需要先卸载时，用它把记录带回来。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onExport,
+                    modifier = Modifier.weight(1f),
+                    enabled = hasData
+                ) {
+                    Text(if (hasData) "导出备份" else "暂无数据", fontSize = 13.sp)
+                }
+                OutlinedButton(
+                    onClick = onImport,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("从备份恢复", fontSize = 13.sp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "恢复是「合并」：备份里没有的记录不会被删掉。",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
