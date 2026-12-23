@@ -86,10 +86,12 @@ JSON 里是纯数据，没有压缩、没有加密，用记事本就能打开看
 1. 在 GitHub 新建仓库（**不要**勾选 README/.gitignore/license）
 2. 把本目录下的文件上传到仓库（网页拖拽，或用 git）
 3. 进 **Actions** 标签页，允许工作流运行
-4. 绿色的 **Build Debug APK** 跑完 → 底部 **Artifacts** 下载 `app-debug-apk.zip`
+4. 绿色的 **Build CI APK** 跑完 → 底部 **Artifacts** 下载 `app-debug-apk.zip`
 5. 解压出 `app-debug.apk`，传到手机安装
 
 首次编译约 3–5 分钟，之后走缓存会快很多。
+
+> **注意**：CI 上没有你的签名密钥，这里产出的 APK 是**临时 debug 签名**，与正式发布包**不能互相覆盖安装**。它只用来验证「代码能编过」，别拿它当正式版发给别人——对方装上后，将来装正式版还得卸载一次。要能直接升级正式版，请在本地用 `keystore.properties` 构建 `assembleRelease`。
 
 ## 本地编译
 
@@ -101,6 +103,22 @@ gradle assembleDebug
 ```
 
 `local.properties` 指向本机 SDK 路径，不应提交。
+
+**要出能覆盖升级的正式包**，在仓库根目录放一份 `keystore.properties`（不要提交）再构建 release：
+
+```properties
+storeFile=/path/to/your-key.jks
+storePassword=…
+keyAlias=…
+keyPassword=…
+```
+
+```bash
+gradle assembleRelease
+# 产物：app/build/outputs/apk/release/app-release.apk
+```
+
+没有这个文件时 release 会退回 debug 签名，仍然能装，但与已有安装签名不匹配。
 
 ## 项目结构
 
