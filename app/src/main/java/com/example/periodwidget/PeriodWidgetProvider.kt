@@ -32,11 +32,13 @@ abstract class BasePeriodWidgetProvider : AppWidgetProvider() {
     ) {
         WidgetUpdateWorker.enqueueNow(context)
         schedulePeriodicRefresh(context)
+        WidgetAlarmScheduler.schedule(context)
     }
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         schedulePeriodicRefresh(context)
+        WidgetAlarmScheduler.schedule(context)
     }
 
     override fun onDisabled(context: Context) {
@@ -45,6 +47,7 @@ abstract class BasePeriodWidgetProvider : AppWidgetProvider() {
         // widget of either size remains placed.
         if (!WidgetUpdateWorker.anyWidgetPlaced(context)) {
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+            WidgetAlarmScheduler.cancel(context)
         }
     }
 
